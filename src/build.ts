@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { PLUGIN_DOCUMENT_PREFIX, PLUGIN_DOCUMENT_SUFFIX, UI_LIBRARY_VERSION, UI_STYLES } from './styles';
+import { PLUGIN_DOCUMENT_PREFIX, PLUGIN_DOCUMENT_SUFFIX, UI_LIBRARY_VERSION, UI_STYLES, hasUnsafeInlineScript } from './styles.js';
 
 export interface PluginDocument {
   html: string;
@@ -8,20 +8,26 @@ export interface PluginDocument {
   csp: { scriptSha256: string; styleSha256: string };
 }
 
-export async function buildPlugin(entrypoint: string): Promise<PluginDocument> {
+export async function buildPlugin(entrypoint: string, plugins: Bun.BunPlugin[] = []): Promise<PluginDocument> {
   const result = await Bun.build({
     entrypoints: [entrypoint],
     target: 'browser',
     format: 'iife',
     minify: true,
+    plugins,
   });
   const [artifact] = result.outputs;
   if (!result.success || result.outputs.length !== 1 || artifact?.kind !== 'entry-point' || !artifact.path.endsWith('.js')) {
     throw new Error('A Spitzli UI page must compile into one self-contained JavaScript entry');
   }
-  const script = (await artifact.text()).replace(/\r\n?/g, '\n');
-  // Literal HTML markers can change how the document parser reads an inline script.
-  if (/<\/script|<!--/i.test(script) || script.includes('\0')) {
+  return pluginDocument(await artifact.text());
+}
+
+/** Wrap one browser script in the exact document and hash profile accepted by the Console. */
+export function pluginDocument(source: string): PluginDocument {
+  const script = source.replace(/\r\n?/g, '\n');
+  if (!script.trim()) throw new Error('Empty UI plugin script');
+  if (hasUnsafeInlineScript(script)) {
     throw new Error('JavaScript entry contains an HTML script marker or NUL byte');
   }
   const html = PLUGIN_DOCUMENT_PREFIX + script + PLUGIN_DOCUMENT_SUFFIX;
